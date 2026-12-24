@@ -4,5 +4,11 @@
       "emailPassword": true,
       "anonymous": false
     }
+  },
+  "firestore": {
+    "rules": "firestore.rules",
+    "indexes": "firestore.indexes.json",
+    "database": "(default)",
+    "location": "asia-south1"
   }
 }

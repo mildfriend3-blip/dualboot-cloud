@@ -129,7 +129,7 @@
   const fileCfg = window.DUALBOOT_CONFIG || {};
   let cfg = loadCfg();
   let session = loadSession(); // { idToken, refreshToken, localId, email, emailVerified, expiresAt }
-  let profile = null;          // From our custom backend /api/v1/me
+  let profile = null;          // From Cloud Firestore users/{uid} (or custom backend /api/v1/me)
   let appSettings = { waitlist_enabled: false };
   let fsMap = new Map();
 
@@ -167,6 +167,7 @@
     return {
       firebaseApiKey: (saved.firebaseApiKey || fileCfg.firebaseApiKey || "").trim(),
       firebaseProjectId: (saved.firebaseProjectId || fileCfg.firebaseProjectId || "").trim(),
+      firestoreDatabaseId: (saved.firestoreDatabaseId || fileCfg.firestoreDatabaseId || "(default)").trim(),
       backendApiUrl: (saved.backendApiUrl || fileCfg.backendApiUrl || "").trim().replace(/\/+$/, ""),
     };
   }
@@ -419,9 +420,120 @@
     return data;
   }
 
+  /* ------------------------------------------------------------------
+   * Direct Cloud Firestore REST Client (Protected by firestore.rules)
+   * ------------------------------------------------------------------ */
+  function fsBaseUrl() {
+    const dbId = cfg.firestoreDatabaseId || "(default)";
+    return `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(cfg.firebaseProjectId)}/databases/${encodeURIComponent(dbId)}/documents`;
+  }
+
+  function encodeDocId(p) {
+    const bytes = new TextEncoder().encode(p);
+    let bin = "";
+    for (const b of bytes) bin += String.fromCharCode(b);
+    return btoa(bin).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+  }
+
+  function toFsValue(v) {
+    if (v === null || v === undefined) return { nullValue: null };
+    if (typeof v === "boolean") return { booleanValue: v };
+    if (typeof v === "number") return Number.isInteger(v) ? { integerValue: String(v) } : { doubleValue: v };
+    if (v && v.__ts) return { timestampValue: v.__ts };
+    return { stringValue: String(v) };
+  }
+
+  function fromFsValue(obj) {
+    if (!obj || typeof obj !== "object") return null;
+    if ("stringValue" in obj) return obj.stringValue;
+    if ("booleanValue" in obj) return obj.booleanValue;
+    if ("integerValue" in obj) return Number(obj.integerValue);
+    if ("doubleValue" in obj) return Number(obj.doubleValue);
+    if ("timestampValue" in obj) return obj.timestampValue;
+    if ("nullValue" in obj) return null;
+    return null;
+  }
+
+  function toFsFields(data) {
+    const fields = {};
+    for (const [k, v] of Object.entries(data)) fields[k] = toFsValue(v);
+    return { fields };
+  }
+
+  function fromFsDoc(doc) {
+    if (!doc?.fields) return null;
+    const out = { id: doc.name ? doc.name.split("/").pop() : "" };
+    for (const [k, v] of Object.entries(doc.fields)) out[k] = fromFsValue(v);
+    return out;
+  }
+
+  function tsNow() {
+    return { __ts: new Date().toISOString() };
+  }
+
+  async function fsFetch(relPath, opts = {}, retry = true) {
+    if (session?.expiresAt && Date.now() >= session.expiresAt) {
+      await fbRefreshIdToken();
+    }
+    const headers = {
+      Authorization: `Bearer ${session?.idToken || ""}`,
+      "Content-Type": "application/json",
+      ...(opts.headers || {}),
+    };
+    const res = await fetch(`${fsBaseUrl()}${relPath}`, { ...opts, headers });
+    if (res.status === 401 && retry && session?.refreshToken) {
+      const ok = await fbRefreshIdToken();
+      if (ok) return fsFetch(relPath, opts, false);
+    }
+    if (res.status === 404) return null;
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      const err = new Error(data?.error?.message || `Firestore HTTP ${res.status}`);
+      err.status = res.status;
+      throw err;
+    }
+    return data;
+  }
+
+  async function hydrateFromFirestore() {
+    const uid = session.localId;
+    let doc = await fsFetch(`/users/${encodeURIComponent(uid)}`);
+    if (!doc) {
+      const newProfile = {
+        email: session.email,
+        role: "user",
+        tier: "free",
+        kyc_status: "none",
+        network_killed: false,
+        active_os: null,
+        last_mode: "desktop",
+        created_at: tsNow(),
+        updated_at: tsNow(),
+      };
+      doc = await fsFetch(`/users/${encodeURIComponent(uid)}`, {
+        method: "PATCH",
+        body: JSON.stringify(toFsFields(newProfile)),
+      });
+    }
+    profile = { uid, ...fromFsDoc(doc) };
+
+    // Read global settings
+    try {
+      const sDoc = await fsFetch("/app_settings/global");
+      if (sDoc) appSettings = { waitlist_enabled: Boolean(fromFsDoc(sDoc)?.waitlist_enabled) };
+    } catch {}
+
+    await loadSharedFs();
+    if (profile.last_mode === "terminal" || profile.last_mode === "desktop") bootMode = profile.last_mode;
+    netProfile = canUseEgress() ? "egress" : "lab";
+  }
+
   async function hydrateFromBackend() {
     if (!cfg.backendApiUrl) {
-      // Allow verified Firebase user to view OS UI cleanly even before deploying backend/
+      if (cfg.firebaseProjectId) {
+        await hydrateFromFirestore();
+        return;
+      }
       profile = {
         uid: session.localId,
         email: session.email,
@@ -450,7 +562,7 @@
     put(
       `${HOME}/Documents/welcome.txt`,
       "file",
-      "Verified via Firebase Auth!\n\nDeploy the custom backend in /backend and set its URL in Settings to persist files on your own SQLite database.\n"
+      "Verified via Firebase Auth!\n\nFiles in ~/shared persist across Kali Linux and Parrot OS switches.\n"
     );
     put(`${HOME}/Downloads`, "dir");
     put(`${HOME}/Notes`, "dir");
@@ -460,29 +572,86 @@
   }
 
   async function loadSharedFs() {
-    if (!cfg.backendApiUrl) return;
-    const data = await apiFetch("/api/v1/files");
+    if (cfg.backendApiUrl) {
+      const data = await apiFetch("/api/v1/files");
+      fsMap.clear();
+      for (const r of data.files || []) fsMap.set(r.path, r);
+      if (!fsMap.has(HOME)) await upsertFsNode(HOME, "dir", "");
+      return;
+    }
+    if (!cfg.firebaseProjectId) return;
+    const uid = session.localId;
+    const data = await fsFetch(`/users/${encodeURIComponent(uid)}/files?pageSize=300`);
     fsMap.clear();
-    for (const r of data.files || []) fsMap.set(r.path, r);
-    if (!fsMap.has(HOME)) await upsertFsNode(HOME, "dir", "");
+    for (const d of data?.documents || []) {
+      const parsed = fromFsDoc(d);
+      if (parsed?.path) fsMap.set(parsed.path, parsed);
+    }
+    if (!fsMap.has(HOME)) {
+      await Promise.all([
+        upsertFsNode(HOME, "dir", ""),
+        upsertFsNode(`${HOME}/Documents`, "dir", ""),
+        upsertFsNode(
+          `${HOME}/Documents/welcome.txt`,
+          "file",
+          "Welcome to DualBoot Cloud!\n\nThis file is stored in real Cloud Firestore (dualboot-cloud-lab) and persists across Kali Linux and Parrot OS switches and across devices.\n"
+        ),
+        upsertFsNode(`${HOME}/Downloads`, "dir", ""),
+        upsertFsNode(`${HOME}/Notes`, "dir", ""),
+        upsertFsNode(
+          `${HOME}/Notes/checklist.md`,
+          "file",
+          "# Dual-Boot Notes\n- Auth: Firebase Email Verification\n- Storage: Cloud Firestore (strict firestore.rules)\n- Shared mount: /mnt/shared (~/shared)\n"
+        ),
+        upsertFsNode(`${HOME}/Projects`, "dir", ""),
+        upsertFsNode(`${HOME}/Tools`, "dir", ""),
+        upsertFsNode(`${HOME}/Wordlists`, "dir", ""),
+      ]);
+    }
   }
 
   async function upsertFsNode(path, nodeType, content = "") {
-    if (!cfg.backendApiUrl) {
-      fsMap.set(path, { path, node_type: nodeType, content: nodeType === "file" ? String(content) : "", updated_at: new Date().toISOString() });
+    if (cfg.backendApiUrl) {
+      const data = await apiFetch("/api/v1/files/node", {
+        method: "PUT",
+        body: JSON.stringify({ path, node_type: nodeType, content }),
+      });
+      if (data?.node) fsMap.set(path, data.node);
       return;
     }
-    const data = await apiFetch("/api/v1/files/node", {
-      method: "PUT",
-      body: JSON.stringify({ path, node_type: nodeType, content }),
-    });
-    if (data?.node) fsMap.set(path, data.node);
+    if (cfg.firebaseProjectId) {
+      const uid = session.localId;
+      const docId = encodeDocId(path);
+      const docData = {
+        path,
+        node_type: nodeType,
+        content: nodeType === "file" ? String(content) : "",
+        updated_at: tsNow(),
+      };
+      const saved = await fsFetch(`/users/${encodeURIComponent(uid)}/files/${encodeURIComponent(docId)}`, {
+        method: "PATCH",
+        body: JSON.stringify(toFsFields(docData)),
+      });
+      fsMap.set(path, saved ? fromFsDoc(saved) : { path, node_type: nodeType, content, updated_at: new Date().toISOString() });
+      return;
+    }
+    fsMap.set(path, { path, node_type: nodeType, content: nodeType === "file" ? String(content) : "", updated_at: new Date().toISOString() });
   }
 
   async function removeFsNode(path) {
     if (path === HOME) throw new Error("Cannot remove ~/shared root");
     if (cfg.backendApiUrl) {
       await apiFetch(`/api/v1/files/node?path=${encodeURIComponent(path)}`, { method: "DELETE" });
+    } else if (cfg.firebaseProjectId) {
+      const uid = session.localId;
+      const targets = Array.from(fsMap.keys()).filter((k) => k === path || k.startsWith(path + "/"));
+      await Promise.all(
+        targets.map((p) =>
+          fsFetch(`/users/${encodeURIComponent(uid)}/files/${encodeURIComponent(encodeDocId(p))}`, {
+            method: "DELETE",
+          })
+        )
+      );
     }
     for (const k of Array.from(fsMap.keys())) {
       if (k === path || k.startsWith(path + "/")) fsMap.delete(k);
@@ -490,16 +659,34 @@
   }
 
   async function recordSessionEvent(os, mode, net, event) {
-    if (!cfg.backendApiUrl) return;
-    try {
-      const data = await apiFetch("/api/v1/vm/event", {
-        method: "POST",
-        body: JSON.stringify({ os, mode, network_profile: net, event }),
-      });
-      if (data?.profile) profile = data.profile;
-      if (data?.network_profile) netProfile = data.network_profile;
-    } catch (e) {
-      notify(e.message);
+    if (cfg.backendApiUrl) {
+      try {
+        const data = await apiFetch("/api/v1/vm/event", {
+          method: "POST",
+          body: JSON.stringify({ os, mode, network_profile: net, event }),
+        });
+        if (data?.profile) profile = data.profile;
+        if (data?.network_profile) netProfile = data.network_profile;
+      } catch (e) { notify(e.message); }
+      return;
+    }
+    if (cfg.firebaseProjectId) {
+      try {
+        const uid = session.localId;
+        const active_os = event === "poweroff" ? null : os;
+        await fsFetch(
+          `/users/${encodeURIComponent(uid)}?updateMask.fieldPaths=active_os&updateMask.fieldPaths=last_mode&updateMask.fieldPaths=updated_at`,
+          {
+            method: "PATCH",
+            body: JSON.stringify(toFsFields({ active_os, last_mode: mode, updated_at: tsNow() })),
+          }
+        );
+        if (profile) { profile.active_os = active_os; profile.last_mode = mode; }
+        await fsFetch(`/users/${encodeURIComponent(uid)}/sessions`, {
+          method: "POST",
+          body: JSON.stringify(toFsFields({ os, mode, network_profile: net, event, created_at: tsNow() })),
+        });
+      } catch {}
     }
   }
 
@@ -508,12 +695,59 @@
   }
 
   async function loadAdminData() {
-    if (profile?.role !== "admin" || !cfg.backendApiUrl) return;
-    const d = await apiFetch("/api/v1/admin/overview");
-    adminUsers = d.users || [];
-    adminAudit = d.audit_logs || [];
-    adminSessions = d.sessions || [];
-    appSettings.waitlist_enabled = Boolean(d.waitlist_enabled);
+    if (profile?.role !== "admin") return;
+    if (cfg.backendApiUrl) {
+      const d = await apiFetch("/api/v1/admin/overview");
+      adminUsers = d.users || [];
+      adminAudit = d.audit_logs || [];
+      adminSessions = d.sessions || [];
+      appSettings.waitlist_enabled = Boolean(d.waitlist_enabled);
+      return;
+    }
+    if (cfg.firebaseProjectId) {
+      const [uRes, aRes, sDoc] = await Promise.all([
+        fsFetch("/users?pageSize=200"),
+        fsFetch("/audit_logs?pageSize=40"),
+        fsFetch("/app_settings/global"),
+      ]);
+      adminUsers = (uRes?.documents || []).map((d) => ({ uid: d.name.split("/").pop(), ...fromFsDoc(d) }));
+      adminAudit = (aRes?.documents || []).map(fromFsDoc).sort((a, b) => String(b.created_at || "").localeCompare(String(a.created_at || "")));
+      if (sDoc) appSettings.waitlist_enabled = Boolean(fromFsDoc(sDoc)?.waitlist_enabled);
+    }
+  }
+
+  async function adminToggleWaitlist() {
+    const next = !appSettings.waitlist_enabled;
+    if (cfg.backendApiUrl) {
+      await apiFetch("/api/v1/admin/settings/waitlist", { method: "POST", body: JSON.stringify({ enabled: next }) });
+    } else if (cfg.firebaseProjectId) {
+      await fsFetch("/app_settings/global", { method: "PATCH", body: JSON.stringify(toFsFields({ waitlist_enabled: next })) });
+      await fsFetch("/audit_logs", {
+        method: "POST",
+        body: JSON.stringify(toFsFields({ admin_uid: session.localId, admin_email: profile.email, action: "WAITLIST_TOGGLE", target: "free-tier", detail: `waitlist_enabled=${next}`, created_at: tsNow() })),
+      });
+    }
+    await loadAdminData();
+    render();
+  }
+
+  async function adminUpdateUser(u, patch, action) {
+    if (cfg.backendApiUrl) {
+      await apiFetch(`/api/v1/admin/users/${encodeURIComponent(u.uid)}`, { method: "PATCH", body: JSON.stringify(patch) });
+    } else if (cfg.firebaseProjectId) {
+      const fields = { ...patch, updated_at: tsNow() };
+      const mask = Object.keys(fields).map((k) => `updateMask.fieldPaths=${encodeURIComponent(k)}`).join("&");
+      await fsFetch(`/users/${encodeURIComponent(u.uid)}?${mask}`, {
+        method: "PATCH",
+        body: JSON.stringify(toFsFields(fields)),
+      });
+      await fsFetch("/audit_logs", {
+        method: "POST",
+        body: JSON.stringify(toFsFields({ admin_uid: session.localId, admin_email: profile.email, action, target: u.email, detail: JSON.stringify(patch), created_at: tsNow() })),
+      });
+    }
+    await loadAdminData();
+    render();
   }
 
   /* ------------------------------------------------------------------
@@ -547,7 +781,7 @@
       "Firebase Auth & Custom Backend Settings",
       `
       <div class="msg-box ${isFirebaseConfigured() ? "ok" : "warn"}">
-        <strong>Firebase Email Auth:</strong> ${isFirebaseConfigured() ? `Configured (${esc(cfg.firebaseProjectId || "project set")})` : "Not configured yet — paste your Firebase Web App API Key below (or edit <code>site/firebase-config.js</code>)."}
+        <strong>Firebase Email Auth &amp; Firestore:</strong> ${isFirebaseConfigured() ? `Live (${esc(cfg.firebaseProjectId || "project set")})` : "Not configured yet — paste your Firebase Web App API Key below."}
       </div>
       <div class="field">
         <label>Firebase Web API Key (public Web App key)</label>
@@ -610,7 +844,7 @@
       `Loading Linux ${tInfo.kernel} ...`,
       `Loading initial ramdisk ...`,
       `[  OK  ] Verified Firebase Auth ID token (email_verified=true).`,
-      `[  OK  ] Mounted /mnt/shared (${cfg.backendApiUrl ? "Custom Backend SQLite" : "Local preview — attach /backend URL"}).`,
+      `[  OK  ] Mounted /mnt/shared (${cfg.backendApiUrl ? "Custom Backend SQLite" : cfg.firebaseProjectId ? `Cloud Firestore: ${cfg.firebaseProjectId}` : "Local fallback"}).`,
       `[  OK  ] Started Network Manager (${finalNet === "egress" ? "vmbr20 authorized egress" : "vmbr10 isolated lab"}).`,
       `[  OK  ] Reached target ${bootMode === "terminal" ? "Multi-User System (TTY)" : "Graphical Interface"}.`
     );
@@ -633,7 +867,9 @@
       {
         text: cfg.backendApiUrl
           ? `Auth: Firebase (verified) · Backend: ${cfg.backendApiUrl} (run 'connect' for WSS terminal bridge)`
-          : `Auth: Firebase (verified) · Connect your custom /backend URL in Settings for persistent SQLite + WSS terminal.`,
+          : cfg.firebaseProjectId
+            ? `Auth: Firebase (verified) · Storage: Cloud Firestore (${cfg.firebaseProjectId}) · Real DNS: nslookup <domain>`
+            : `Auth: Firebase (verified) · Connect your custom /backend URL in Settings for persistent SQLite + WSS terminal.`,
         cls: "t-warn",
       },
       { text: "Type 'help' for commands, 'neofetch' for OS info, 'switch' to dual-boot the other OS.", cls: "t-dim" },
@@ -1061,7 +1297,7 @@
             </form>
 
             <div class="greeter-foot">
-              <span>${cfg.backendApiUrl ? "Backend: Connected" : "Backend: Configure in Settings"}</span>
+              <span>${cfg.backendApiUrl ? "Backend: Custom API" : cfg.firebaseProjectId ? `Firestore: ${esc(cfg.firebaseProjectId)}` : "Configure in Settings"}</span>
               <a href="${REPO_URL}" target="_blank" rel="noopener">GitHub Repo</a>
             </div>
           </div>
@@ -1555,9 +1791,9 @@
           <div class="kpi"><span>Shared Files</span><strong>${fileCount}</strong></div>
           <div class="kpi"><span>Role</span><strong>${esc((profile?.role || "user").toUpperCase())}</strong></div>
         </div>
-        <div class="msg-box ${cfg.backendApiUrl ? "ok" : "warn"}">
+        <div class="msg-box ${cfg.backendApiUrl || cfg.firebaseProjectId ? "ok" : "warn"}">
           <strong>Auth:</strong> Firebase (email verified)<br/>
-          <strong>Backend API:</strong> ${cfg.backendApiUrl ? esc(cfg.backendApiUrl) : "Not connected yet — configure in Settings."}
+          <strong>Storage:</strong> ${cfg.backendApiUrl ? esc(cfg.backendApiUrl) : cfg.firebaseProjectId ? `Cloud Firestore (${esc(cfg.firebaseProjectId)})` : "Local fallback"}
         </div>
         <div class="row">
           <button type="button" class="sys-btn" id="monCfgBtn">Settings</button>
@@ -1614,25 +1850,17 @@
       </div>
     `;
     container.querySelector("#admRefresh").addEventListener("click", async () => { await loadAdminData(); render(); });
-    container.querySelector("#admWaitlist").addEventListener("click", async () => {
-      await apiFetch("/api/v1/admin/settings/waitlist", { method: "POST", body: JSON.stringify({ enabled: !appSettings.waitlist_enabled }) });
-      await loadAdminData();
-      render();
-    });
+    container.querySelector("#admWaitlist").addEventListener("click", adminToggleWaitlist);
     container.querySelectorAll("[data-adm-kyc]").forEach((btn) => btn.addEventListener("click", async () => {
       const u = adminUsers.find((x) => x.uid === btn.dataset.admKyc);
       if (!u) return;
       const v = u.kyc_status !== "verified";
-      await apiFetch(`/api/v1/admin/users/${encodeURIComponent(u.uid)}`, { method: "PATCH", body: JSON.stringify({ tier: v ? "paid" : "free", kyc_status: v ? "verified" : "none" }) });
-      await loadAdminData();
-      render();
+      await adminUpdateUser(u, { tier: v ? "paid" : "free", kyc_status: v ? "verified" : "none" }, "KYC_UPDATE");
     }));
     container.querySelectorAll("[data-adm-kill]").forEach((btn) => btn.addEventListener("click", async () => {
       const u = adminUsers.find((x) => x.uid === btn.dataset.admKill);
       if (!u) return;
-      await apiFetch(`/api/v1/admin/users/${encodeURIComponent(u.uid)}`, { method: "PATCH", body: JSON.stringify({ network_killed: !u.network_killed }) });
-      await loadAdminData();
-      render();
+      await adminUpdateUser(u, { network_killed: !u.network_killed }, !u.network_killed ? "KILL_SWITCH" : "RESTORE_NET");
     }));
   }
 

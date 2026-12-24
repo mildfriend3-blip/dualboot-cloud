@@ -1,0 +1,249 @@
+rules_version = '2';
+
+// ===============================================================
+// Assumed Data Model — DualBoot Cloud
+// ===============================================================
+//
+// Collection: users
+// Document ID: {uid} (Firebase Auth UID)
+// Fields:
+//   - email: string (required, immutable, <= 254 chars, must match request.auth.token.email)
+//   - role: string (required, immutable via client, enum: 'user' | 'admin'; must be 'user' on create)
+//   - tier: string (required, enum: 'free' | 'paid'; must be 'free' on create; admin-only on update)
+//   - kyc_status: string (required, enum: 'none' | 'pending' | 'verified' | 'rejected'; must be 'none' on create; admin-only on update)
+//   - network_killed: bool (required; must be false on create; admin-only on update)
+//   - active_os: string | null (required, enum: null | 'kali' | 'parrot')
+//   - last_mode: string (required, enum: 'desktop' | 'terminal')
+//   - created_at: timestamp (required, immutable)
+//   - updated_at: timestamp (required)
+//
+// Subcollection: users/{uid}/files
+// Document ID: {fileId}
+// Fields:
+//   - path: string (required, 1..240 chars, must be '/home/labuser/shared' or under '/home/labuser/shared/', no traversal/backslashes)
+//   - node_type: string (required, enum: 'dir' | 'file')
+//   - content: string (required, <= 256000 chars)
+//   - updated_at: timestamp (required)
+//
+// Subcollection: users/{uid}/sessions
+// Document ID: {sessionId} (append-only VM lifecycle log)
+// Fields:
+//   - os: string (required, enum: 'kali' | 'parrot')
+//   - mode: string (required, enum: 'desktop' | 'terminal')
+//   - network_profile: string (required, enum: 'lab' | 'egress')
+//   - event: string (required, enum: 'boot' | 'switch' | 'poweroff')
+//   - created_at: timestamp (required)
+//
+// Collection: app_settings
+// Document ID: {settingId} (e.g., 'waitlist_enabled')
+// Access: read by verified users, write by admins only (key count capped at 20 to guard against pollution)
+//
+// Collection: audit_logs
+// Document ID: {logId} (append-only admin audit trail)
+// Fields:
+//   - admin_uid: string (required, must equal request.auth.uid)
+//   - admin_email: string (optional, <= 254 chars)
+//   - action: string (optional, 1..120 chars)
+//   - target: string (optional, <= 240 chars)
+//   - detail: string (optional, <= 4096 chars)
+//   - created_at: timestamp (optional)
+//
+// ===============================================================
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ===============================================================
+    // Helper Functions
+    // ===============================================================
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(uid) {
+      return isVerified() && request.auth.uid == uid;
+    }
+
+    function isAdmin() {
+      return isVerified() &&
+        exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'admin';
+    }
+
+    function isOptionalBoundedString(data, field, minLen, maxLen) {
+      return !(field in data) ||
+        (data[field] is string &&
+          data[field].size() >= minLen &&
+          data[field].size() <= maxLen);
+    }
+
+    function isValidSharedPath(p) {
+      return p is string &&
+        p.size() > 0 &&
+        p.size() <= 240 &&
+        (p == '/home/labuser/shared' || p.matches('^/home/labuser/shared/.*')) &&
+        // Reject '..' traversal segments and backslashes (consistent with backend/src/security.js)
+        !p.matches('.*(^|/)\\.\\.(/|$).*') &&
+        !p.matches('.*\\\\.*');
+    }
+
+    // ===============================================================
+    // Domain Validators (Used in BOTH create and update)
+    // ===============================================================
+
+    function isValidUserDoc(data) {
+      let allowedKeys = [
+        'email',
+        'role',
+        'tier',
+        'kyc_status',
+        'network_killed',
+        'active_os',
+        'last_mode',
+        'created_at',
+        'updated_at'
+      ];
+      return data.keys().hasOnly(allowedKeys) &&
+        data.keys().hasAll(allowedKeys) &&
+        data.email is string &&
+        data.email.size() > 0 &&
+        data.email.size() <= 254 &&
+        data.role in ['user', 'admin'] &&
+        data.tier in ['free', 'paid'] &&
+        data.kyc_status in ['none', 'pending', 'verified', 'rejected'] &&
+        data.network_killed is bool &&
+        (data.active_os == null || data.active_os in ['kali', 'parrot']) &&
+        data.last_mode in ['desktop', 'terminal'] &&
+        data.created_at is timestamp &&
+        data.updated_at is timestamp;
+    }
+
+    function isValidUserCreate(data) {
+      return isValidUserDoc(data) &&
+        request.auth.token.email is string &&
+        data.email == request.auth.token.email &&
+        data.role == 'user' &&
+        data.tier == 'free' &&
+        data.kyc_status == 'none' &&
+        data.network_killed == false;
+    }
+
+    function isValidUserOwnerUpdate() {
+      let allowedChanges = ['active_os', 'last_mode', 'updated_at'];
+      return isValidUserDoc(request.resource.data) &&
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly(allowedChanges) &&
+        (request.resource.data.active_os == null ||
+          request.resource.data.active_os in ['kali', 'parrot']) &&
+        request.resource.data.last_mode in ['desktop', 'terminal'] &&
+        request.resource.data.updated_at is timestamp;
+    }
+
+    function isValidUserAdminUpdate() {
+      let allowedChanges = [
+        'tier',
+        'kyc_status',
+        'network_killed',
+        'active_os',
+        'last_mode',
+        'updated_at'
+      ];
+      return isValidUserDoc(request.resource.data) &&
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly(allowedChanges) &&
+        request.resource.data.tier in ['free', 'paid'] &&
+        request.resource.data.kyc_status in ['none', 'pending', 'verified', 'rejected'] &&
+        request.resource.data.network_killed is bool &&
+        (request.resource.data.active_os == null ||
+          request.resource.data.active_os in ['kali', 'parrot']) &&
+        request.resource.data.last_mode in ['desktop', 'terminal'] &&
+        request.resource.data.updated_at is timestamp;
+    }
+
+    function isValidSharedFile(data) {
+      let allowedKeys = ['path', 'node_type', 'content', 'updated_at'];
+      return data.keys().hasOnly(allowedKeys) &&
+        data.keys().hasAll(allowedKeys) &&
+        isValidSharedPath(data.path) &&
+        data.node_type in ['dir', 'file'] &&
+        data.content is string &&
+        data.content.size() <= 256000 &&
+        data.updated_at is timestamp;
+    }
+
+    function isValidSessionLog(data) {
+      let allowedKeys = ['os', 'mode', 'network_profile', 'event', 'created_at'];
+      return data.keys().hasOnly(allowedKeys) &&
+        data.keys().hasAll(allowedKeys) &&
+        data.os in ['kali', 'parrot'] &&
+        data.mode in ['desktop', 'terminal'] &&
+        data.network_profile in ['lab', 'egress'] &&
+        data.event in ['boot', 'switch', 'poweroff'] &&
+        data.created_at is timestamp;
+    }
+
+    function isValidAppSetting(data) {
+      return data.keys().size() <= 20;
+    }
+
+    function isValidAuditLog(data) {
+      return data.keys().size() <= 20 &&
+        'admin_uid' in data &&
+        data.admin_uid is string &&
+        data.admin_uid == request.auth.uid &&
+        isOptionalBoundedString(data, 'admin_email', 0, 254) &&
+        isOptionalBoundedString(data, 'action', 1, 120) &&
+        isOptionalBoundedString(data, 'target', 0, 240) &&
+        isOptionalBoundedString(data, 'detail', 0, 4096) &&
+        (!('created_at' in data) || data.created_at is timestamp);
+    }
+
+    // ===============================================================
+    // Collection Rules
+    // ===============================================================
+
+    // User profile & control-plane state (contains PII: email)
+    match /users/{uid} {
+      allow read: if isOwner(uid) || isAdmin();
+      allow create: if isOwner(uid) && isValidUserCreate(request.resource.data);
+      allow update: if (isOwner(uid) && isValidUserOwnerUpdate()) ||
+        (isAdmin() && isValidUserAdminUpdate());
+      allow delete: if false;
+
+      // Persistent shared ~/shared files & folders
+      match /files/{fileId} {
+        allow read, delete: if isOwner(uid);
+        allow create, update: if isOwner(uid) && isValidSharedFile(request.resource.data);
+      }
+
+      // Append-only VM boot/switch/poweroff session log
+      match /sessions/{sessionId} {
+        allow read: if isOwner(uid) || isAdmin();
+        allow create: if isOwner(uid) && isValidSessionLog(request.resource.data);
+        allow update, delete: if false;
+      }
+    }
+
+    // Application-wide control-plane settings
+    match /app_settings/{settingId} {
+      allow read: if isVerified();
+      allow create, update: if isAdmin() && isValidAppSetting(request.resource.data);
+      allow delete: if isAdmin();
+    }
+
+    // Append-only admin audit logs
+    match /audit_logs/{logId} {
+      allow read: if isAdmin();
+      allow create: if isAdmin() && isValidAuditLog(request.resource.data);
+      allow update, delete: if false;
+    }
+
+    // Default deny catch-all
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}
