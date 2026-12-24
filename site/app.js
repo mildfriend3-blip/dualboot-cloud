@@ -165,9 +165,11 @@
     let saved = {};
     try { saved = JSON.parse(localStorage.getItem(PREFS_KEY) || "{}"); } catch {}
     return {
-      firebaseApiKey: (saved.firebaseApiKey || fileCfg.firebaseApiKey || "").trim(),
-      firebaseProjectId: (saved.firebaseProjectId || fileCfg.firebaseProjectId || "").trim(),
-      firestoreDatabaseId: (saved.firestoreDatabaseId || fileCfg.firestoreDatabaseId || "(default)").trim(),
+      firebaseApiKey: (fileCfg.firebaseApiKey || "").trim(),
+      firebaseProjectId: (fileCfg.firebaseProjectId || "").trim(),
+      firebaseAuthDomain: (fileCfg.firebaseAuthDomain || "").trim(),
+      firebaseAppId: (fileCfg.firebaseAppId || "").trim(),
+      firestoreDatabaseId: (fileCfg.firestoreDatabaseId || "(default)").trim(),
       backendApiUrl: (saved.backendApiUrl || fileCfg.backendApiUrl || "").trim().replace(/\/+$/, ""),
     };
   }
@@ -390,6 +392,38 @@
 
   async function fbSendPasswordReset(email) {
     await fbCall("accounts:sendOobCode", { requestType: "PASSWORD_RESET", email });
+  }
+
+  let fbSdkCache = null;
+  async function fbSignInWithGoogle() {
+    if (!fbSdkCache) {
+      const [{ initializeApp, getApps }, { getAuth, GoogleAuthProvider, signInWithPopup }] = await Promise.all([
+        import("https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js"),
+        import("https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js"),
+      ]);
+      const fbApp = getApps().length
+        ? getApps()[0]
+        : initializeApp({
+            apiKey: cfg.firebaseApiKey,
+            authDomain: cfg.firebaseAuthDomain || `${cfg.firebaseProjectId}.firebaseapp.com`,
+            projectId: cfg.firebaseProjectId,
+            appId: cfg.firebaseAppId,
+          });
+      fbSdkCache = { auth: getAuth(fbApp), GoogleAuthProvider, signInWithPopup };
+    }
+    const provider = new fbSdkCache.GoogleAuthProvider();
+    const result = await fbSdkCache.signInWithPopup(fbSdkCache.auth, provider);
+    const u = result.user;
+    const idToken = await u.getIdToken(true);
+    saveSession({
+      idToken,
+      refreshToken: u.refreshToken,
+      localId: u.uid,
+      email: u.email,
+      emailVerified: Boolean(u.emailVerified),
+      expiresAt: Date.now() + 3500 * 1000,
+    });
+    return Boolean(u.emailVerified);
   }
 
   function fbSignOut() {
@@ -790,40 +824,25 @@
   }
 
   function openSettingsDialog() {
+    // Only accessible to signed-in admins (never exposed on login or normal user screens)
+    if (profile?.role !== "admin") return;
     openDialog(
-      "Firebase Auth & Custom Backend Settings",
+      "Admin Hypervisor Connection",
       `
-      <div class="msg-box ${isFirebaseConfigured() ? "ok" : "warn"}">
-        <strong>Firebase Email Auth &amp; Firestore:</strong> ${isFirebaseConfigured() ? `Live (${esc(cfg.firebaseProjectId || "project set")})` : "Not configured yet — paste your Firebase Web App API Key below."}
-      </div>
       <div class="field">
-        <label>Firebase Web API Key (public Web App key)</label>
-        <input id="cfgFbKey" class="input" type="text" placeholder="AIzaSy..." value="${esc(cfg.firebaseApiKey)}" />
-      </div>
-      <div class="field">
-        <label>Firebase Project ID</label>
-        <input id="cfgFbProj" class="input" type="text" placeholder="my-dualboot-project" value="${esc(cfg.firebaseProjectId)}" />
-      </div>
-      <div class="field">
-        <label>Custom Backend API Base URL (from /backend)</label>
+        <label>Custom Backend / Proxmox WSS API Base URL</label>
         <input id="cfgApiUrl" class="input" type="url" placeholder="https://api.yourdomain.com" value="${esc(cfg.backendApiUrl)}" />
       </div>
-      <div class="msg-box warn">
-        <strong>Real Network Scans (<code>nmap</code>, <code>msfconsole</code>, <code>apt</code>):</strong><br/>
-        Requires deploying <code>/backend</code> connected to a real Linux KVM/Proxmox server (see <a href="${REPO_URL}/blob/main/docs/proxmox-setup.md" target="_blank" rel="noopener">Proxmox Setup Guide</a>).
-      </div>
       <div class="row">
-        <button id="saveCfgBtn" class="sys-btn sys-btn-primary" type="button">Save Settings</button>
-        <a class="sys-btn" href="${REPO_URL}/blob/main/backend/README.md" target="_blank" rel="noopener">Backend Docs</a>
+        <button id="saveCfgBtn" class="sys-btn sys-btn-primary" type="button">Save URL</button>
+        <a class="sys-btn" href="${REPO_URL}/blob/main/docs/proxmox-setup.md" target="_blank" rel="noopener">Proxmox Setup Guide</a>
       </div>
       `
     );
     document.getElementById("saveCfgBtn").addEventListener("click", () => {
-      cfg.firebaseApiKey = (document.getElementById("cfgFbKey").value || "").trim();
-      cfg.firebaseProjectId = (document.getElementById("cfgFbProj").value || "").trim();
       cfg.backendApiUrl = (document.getElementById("cfgApiUrl").value || "").trim().replace(/\/+$/, "");
       saveCfg();
-      notify("Configuration saved.");
+      notify("Backend URL saved.");
       closeDialog();
       render();
     });
@@ -1270,7 +1289,6 @@
         <div class="lightdm-bar">
           <span>dualboot-cloud</span>
           <div class="lightdm-bar-right">
-            <button class="bar-text-btn" type="button" id="loginSettingsBtn">Settings</button>
             <span id="liveClock">${esc(clockStr())}</span>
           </div>
         </div>
@@ -1280,7 +1298,7 @@
             <div class="greeter-head">
               <div class="greeter-avatar">${ICONS.kali}</div>
               <h1>DualBoot Cloud</h1>
-              <p>Kali Linux &amp; Parrot OS • Firebase Email Auth</p>
+              <p>Kali Linux &amp; Parrot OS</p>
             </div>
 
             <div class="greeter-tabs">
@@ -1289,36 +1307,75 @@
               <button type="button" class="greeter-tab ${authTab === "reset" ? "active" : ""}" data-tab="reset">Reset</button>
             </div>
 
-            <form class="greeter-body" id="authForm">
-              ${!isFirebaseConfigured() ? `<div class="msg-box warn"><strong>Setup Needed:</strong> Add your Firebase Web API Key in <strong>Settings</strong> (top right) or in <code>site/firebase-config.js</code> to enable real email sign-up &amp; verification.</div>` : ""}
+            <div class="greeter-body">
               ${authMsg ? `<div class="msg-box ${authMsg.type}">${esc(authMsg.text)}</div>` : ""}
-              <div class="field">
-                <label for="authEmail">Email Address</label>
-                <input id="authEmail" class="input" type="email" required autocomplete="email" placeholder="you@example.com" />
-              </div>
               ${authTab !== "reset" ? `
-              <div class="field">
-                <label for="authPass">Password</label>
-                <input id="authPass" class="input" type="password" required minlength="6" autocomplete="${authTab === "signup" ? "new-password" : "current-password"}" placeholder="Minimum 6 characters" />
-              </div>` : ""}
-              <button id="authSubmitBtn" class="sys-btn sys-btn-primary" type="submit" style="width:100%;padding:8px;">
-                ${authTab === "signin" ? "Log In" : authTab === "signup" ? "Sign Up & Send Verification Email" : "Send Password Reset"}
+              <button id="googleSignInBtn" class="sys-btn sys-btn-google" type="button">
+                <svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true">
+                  <path fill="#4285F4" d="M21.8 12.23c0-.68-.06-1.36-.18-2.02H12v3.83h5.5a4.7 4.7 0 0 1-2.04 3.09v2.56h3.3c1.93-1.78 3.04-4.4 3.04-7.46z"/>
+                  <path fill="#34A853" d="M12 22c2.75 0 5.06-.91 6.75-2.46l-3.3-2.56c-.91.61-2.08.97-3.45.97-2.65 0-4.9-1.79-5.7-4.2H2.89v2.64A10 10 0 0 0 12 22z"/>
+                  <path fill="#FBBC05" d="M6.3 13.75a5.98 5.98 0 0 1 0-3.5V7.61H2.89a10 10 0 0 0 0 8.78l3.41-2.64z"/>
+                  <path fill="#EA4335" d="M12 6.05c1.5 0 2.84.51 3.9 1.52l2.92-2.92C17.05 2.99 14.74 2 12 2a10 10 0 0 0-9.11 5.61l3.41 2.64c.8-2.41 3.05-4.2 5.7-4.2z"/>
+                </svg>
+                Continue with Google
               </button>
+              <div class="auth-divider"><span>OR</span></div>` : ""}
+
+              <form id="authForm">
+                <div class="field">
+                  <label for="authEmail">Email Address</label>
+                  <input id="authEmail" class="input" type="email" required autocomplete="email" placeholder="you@example.com" />
+                </div>
+                ${authTab !== "reset" ? `
+                <div class="field">
+                  <label for="authPass">Password</label>
+                  <input id="authPass" class="input" type="password" required minlength="6" autocomplete="${authTab === "signup" ? "new-password" : "current-password"}" placeholder="Minimum 6 characters" />
+                </div>` : ""}
+                <button id="authSubmitBtn" class="sys-btn sys-btn-primary" type="submit" style="width:100%;padding:8px;">
+                  ${authTab === "signin" ? "Log In" : authTab === "signup" ? "Sign Up & Send Verification Email" : "Send Password Reset"}
+                </button>
+              </form>
               <p style="margin:11px 0 0;font-size:11px;color:var(--text-muted);line-height:1.45;">
-                Email verification is <strong>mandatory</strong> both in the browser and on your custom Node.js backend (<code>firebase-admin</code> verifies RS256 ID tokens &amp; rejects unverified accounts with HTTP 403).
+                Verified email sign-in required. Protected by Cloud Firestore Security Rules.
               </p>
-            </form>
+            </div>
 
             <div class="greeter-foot">
-              <span>${cfg.backendApiUrl ? "Backend: Custom API" : cfg.firebaseProjectId ? `Firestore: ${esc(cfg.firebaseProjectId)}` : "Configure in Settings"}</span>
-              <a href="${REPO_URL}" target="_blank" rel="noopener">GitHub Repo</a>
+              <span>Secure Session</span>
+              <a href="${REPO_URL}" target="_blank" rel="noopener">GitHub</a>
             </div>
           </div>
         </div>
       </div>
     `;
 
-    document.getElementById("loginSettingsBtn").addEventListener("click", openSettingsDialog);
+    const gBtn = document.getElementById("googleSignInBtn");
+    if (gBtn) {
+      gBtn.addEventListener("click", async () => {
+        gBtn.disabled = true;
+        gBtn.textContent = "Opening Google...";
+        authMsg = null;
+        try {
+          const verified = await fbSignInWithGoogle();
+          if (!verified) {
+            screen = "verify";
+            render();
+            return;
+          }
+          await hydrateFromBackend();
+          screen = "grub";
+          render();
+        } catch (err) {
+          const msg = err?.code === "auth/unauthorized-domain"
+            ? "Add mildfriend3-blip.github.io to Firebase Console → Authentication → Settings → Authorized domains."
+            : err?.code === "auth/popup-closed-by-user"
+              ? "Google sign-in popup was closed."
+              : err.message || "Google sign-in failed.";
+          authMsg = { type: "err", text: msg };
+          renderLogin(root);
+        }
+      });
+    }
     root.querySelectorAll(".greeter-tab").forEach((t) => {
       t.addEventListener("click", () => { authTab = t.dataset.tab; authMsg = null; renderLogin(root); });
     });
@@ -1365,7 +1422,6 @@
         <div class="lightdm-bar">
           <span>dualboot-cloud</span>
           <div class="lightdm-bar-right">
-            <button class="bar-text-btn" type="button" id="vSettingsBtn">Settings</button>
             <span id="liveClock">${esc(clockStr())}</span>
           </div>
         </div>
@@ -1399,7 +1455,6 @@
         </div>
       </div>
     `;
-    document.getElementById("vSettingsBtn").addEventListener("click", openSettingsDialog);
     document.getElementById("checkVerifiedBtn").addEventListener("click", async () => {
       try {
         const u = await fbLookupUser();
@@ -1445,7 +1500,6 @@
     const entries = [
       { id: "kali", label: "Kali GNU/Linux" },
       { id: "parrot", label: "Parrot Security 6.x (Kernel 6.11-parrot1-amd64)" },
-      { id: "settings", label: "UEFI Firmware Settings (Firebase / Custom Backend)" },
     ];
     const egressOk = canUseEgress();
 
@@ -1486,7 +1540,6 @@
     document.getElementById("gLogoutBtn").addEventListener("click", fbSignOut);
   }
   function triggerGrubSelection(idx) {
-    if (idx === 2) return openSettingsDialog();
     bootOs(idx === 1 ? "parrot" : "kali", null, netProfile);
   }
 
@@ -1533,7 +1586,7 @@
           <div class="panel-right">
             ${isParrot ? `<span class="tray-pill hide-sm">AnonSurf: OFF</span>` : ""}
             <span class="tray-pill">${netProfile === "egress" ? "VLAN 20" : "VLAN 10"}</span>
-            <button type="button" class="panel-btn hide-sm" id="topSettingsBtn">Settings</button>
+            ${profile?.role === "admin" ? `<button type="button" class="panel-btn hide-sm" id="topSettingsBtn">Backend</button>` : ""}
             <span id="liveClock" class="tray-pill">${esc(clockStr())}</span>
             <button type="button" class="panel-btn" id="topPowerBtn">⏻</button>
           </div>
@@ -1670,14 +1723,14 @@
         <button id="pwSwitch" class="sys-btn sys-btn-primary" type="button">Switch → ${esc(OS_INFO[other].shortName)}</button>
         <button id="pwReboot" class="sys-btn" type="button">Reboot</button>
         <button id="pwGrub" class="sys-btn" type="button">Power Off to GRUB</button>
-        <button id="pwSettings" class="sys-btn" type="button">Settings</button>
+        ${profile?.role === "admin" ? `<button id="pwSettings" class="sys-btn" type="button">Backend URL</button>` : ""}
         <button id="pwLogout" class="sys-btn sys-btn-danger" type="button">Sign Out</button>
       </div>`
     );
     document.getElementById("pwSwitch").addEventListener("click", () => { closeDialog(); bootOs(other, activeOs, netProfile); });
     document.getElementById("pwReboot").addEventListener("click", () => { closeDialog(); bootOs(activeOs, activeOs, netProfile); });
     document.getElementById("pwGrub").addEventListener("click", async () => { closeDialog(); await recordSessionEvent(activeOs, bootMode, netProfile, "poweroff"); screen = "grub"; render(); });
-    document.getElementById("pwSettings").addEventListener("click", openSettingsDialog);
+    document.getElementById("pwSettings")?.addEventListener("click", openSettingsDialog);
     document.getElementById("pwLogout").addEventListener("click", () => { closeDialog(); fbSignOut(); });
   }
 
@@ -1837,12 +1890,12 @@
           <strong>Storage:</strong> ${cfg.backendApiUrl ? esc(cfg.backendApiUrl) : cfg.firebaseProjectId ? `Cloud Firestore (${esc(cfg.firebaseProjectId)})` : "Local fallback"}
         </div>
         <div class="row">
-          <button type="button" class="sys-btn" id="monCfgBtn">Settings</button>
+          ${profile?.role === "admin" ? `<button type="button" class="sys-btn" id="monCfgBtn">Backend URL</button>` : ""}
           <button type="button" class="sys-btn sys-btn-primary" id="monSwitchBtn">Switch OS</button>
         </div>
       </div>
     `;
-    container.querySelector("#monCfgBtn").addEventListener("click", openSettingsDialog);
+    container.querySelector("#monCfgBtn")?.addEventListener("click", openSettingsDialog);
     container.querySelector("#monSwitchBtn").addEventListener("click", () => bootOs(activeOs === "kali" ? "parrot" : "kali", activeOs, netProfile));
   }
 
@@ -1916,8 +1969,7 @@
       if (menuOpen) { menuOpen = false; render(); return; }
     }
     if (screen === "grub" && document.getElementById("dialogBackdrop").hidden && document.getElementById("bootScreen").hidden) {
-      if (e.key === "ArrowUp") { e.preventDefault(); grubIdx = (grubIdx + 2) % 3; render(); }
-      else if (e.key === "ArrowDown") { e.preventDefault(); grubIdx = (grubIdx + 1) % 3; render(); }
+      if (e.key === "ArrowUp" || e.key === "ArrowDown") { e.preventDefault(); grubIdx = grubIdx === 0 ? 1 : 0; render(); }
       else if (e.key === "Enter") { e.preventDefault(); triggerGrubSelection(grubIdx); }
     }
   });

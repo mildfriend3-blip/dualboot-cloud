@@ -177,6 +177,29 @@ a:hover { text-decoration: underline; }
 .sys-btn-danger { background: #8f302d; border-color: #b53f3b; color: #fff; }
 .sys-btn-danger:hover { background: #a83935; }
 .sys-btn-sm { padding: 4px 8px; font-size: 11px; }
+.sys-btn-google {
+  width: 100%;
+  background: #252a34;
+  border-color: #3d4656;
+  color: #edf1f7;
+  padding: 8px 12px;
+  font-weight: 500;
+}
+.sys-btn-google:hover { background: #2e3542; border-color: #505b70; }
+.auth-divider {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 12px 0;
+  color: var(--text-muted);
+  font-size: 11px;
+}
+.auth-divider::before, .auth-divider::after {
+  content: "";
+  flex: 1;
+  height: 1px;
+  background: #2c323d;
+}
 
 .msg-box {
   padding: 8px 10px;
