@@ -898,10 +898,10 @@
       { text: `${tInfo.name} — Kernel ${tInfo.kernel} (${finalNet === "egress" ? "VLAN 20 Egress" : "VLAN 10 Lab"})`, cls: "t-dim" },
       {
         text: cfg.backendApiUrl
-          ? `Auth: Firebase (verified) · Backend: ${cfg.backendApiUrl} (run 'connect' for WSS terminal bridge)`
+          ? `Auth: Verified · Backend connected (run 'connect' for WSS terminal bridge)`
           : cfg.firebaseProjectId
-            ? `Auth: Firebase (verified) · Storage: Cloud Firestore (${cfg.firebaseProjectId}) · Real DNS: nslookup <domain>`
-            : `Auth: Firebase (verified) · Connect your custom /backend URL in Settings for persistent SQLite + WSS terminal.`,
+            ? `Auth: Verified · Storage: Cloud Firestore · DNS: nslookup <domain>`
+            : `Auth: Verified · Ready.`,
         cls: "t-warn",
       },
       { text: "Type 'help' for commands, 'neofetch' for OS info, 'switch' to dual-boot the other OS.", cls: "t-dim" },
@@ -1235,33 +1235,67 @@
       const qtype = (pos[1] || "A").toUpperCase();
       if (!domain) return { err: "Usage: nslookup <domain> [A|AAAA|MX|TXT|NS|CNAME]" };
       if (!/^[a-zA-Z0-9.-]+$/.test(domain)) return { err: `nslookup: invalid domain '${domain}'` };
-      try {
-        const res = await fetch(
-          `https://dns.google/resolve?name=${encodeURIComponent(domain)}&type=${encodeURIComponent(qtype)}`
-        );
-        if (!res.ok) return { err: `nslookup: DNS-over-HTTPS request failed (HTTP ${res.status})` };
-        const data = await res.json();
-        const typeNames = { 1: "A", 2: "NS", 5: "CNAME", 15: "MX", 16: "TXT", 28: "AAAA" };
-        const lines = [
-          "Server:\t\tdns.google (DNS-over-HTTPS)",
-          "Address:\thttps://dns.google/resolve",
-          "",
-        ];
-        if (data.Status === 3) {
-          lines.push(`** server can't find ${domain}: NXDOMAIN`);
-        } else if (!data.Answer || !data.Answer.length) {
-          lines.push(`*** No ${qtype} records found for ${domain}`);
-        } else {
+      if (!["A", "AAAA", "MX", "TXT", "NS", "CNAME"].includes(qtype)) {
+        return { err: `nslookup: unsupported record type '${qtype}'` };
+      }
+
+      const typeNames = { 1: "A", 2: "NS", 5: "CNAME", 15: "MX", 16: "TXT", 28: "AAAA" };
+      const formatDoH = (serverLabel, data) => {
+        const lines = [`Server:\t\t${serverLabel}`, ""];
+        if (data.Status === 3) lines.push(`** server can't find ${domain}: NXDOMAIN`);
+        else if (!data.Answer || !data.Answer.length) lines.push(`*** No ${qtype} records found for ${domain}`);
+        else {
           lines.push("Non-authoritative answer:");
           for (const ans of data.Answer) {
             const t = typeNames[ans.type] || `TYPE${ans.type}`;
             lines.push(`Name:\t${ans.name}\nType:\t${t}  TTL: ${ans.TTL}\nData:\t${ans.data}`);
           }
         }
-        return { out: lines.join("\n") };
-      } catch (e) {
-        return { err: `nslookup: network error (${e.message})` };
+        return lines.join("\n");
+      };
+
+      // 1) If custom backend is configured, use its real server-side UDP DNS resolver
+      if (cfg.backendApiUrl) {
+        try {
+          const d = await apiFetch(`/api/v1/tools/nslookup?name=${encodeURIComponent(domain)}&type=${encodeURIComponent(qtype)}`);
+          const lines = [`Server:\t\tBackend UDP DNS (${d.type})`, "", "Non-authoritative answer:"];
+          if (!d.records || !d.records.length) lines.push(`*** No ${qtype} records found for ${domain}`);
+          else for (const rec of d.records) lines.push(`Name:\t${d.name}\nData:\t${typeof rec === "string" ? rec : JSON.stringify(rec)}`);
+          return { out: lines.join("\n") };
+        } catch (e) {
+          return { err: `nslookup: backend DNS failed (${e.message})` };
+        }
       }
+
+      // 2) Try multiple public DNS-over-HTTPS resolvers with short timeouts
+      const providers = [
+        {
+          label: "cloudflare-dns.com (DoH)",
+          url: `https://cloudflare-dns.com/dns-query?name=${encodeURIComponent(domain)}&type=${encodeURIComponent(qtype)}`,
+          headers: { Accept: "application/dns-json" },
+        },
+        {
+          label: "dns.google (DoH)",
+          url: `https://dns.google/resolve?name=${encodeURIComponent(domain)}&type=${encodeURIComponent(qtype)}`,
+          headers: {},
+        },
+      ];
+      for (const p of providers) {
+        const ctl = new AbortController();
+        const timer = setTimeout(() => ctl.abort(), 4500);
+        try {
+          const res = await fetch(p.url, { headers: p.headers, signal: ctl.signal });
+          clearTimeout(timer);
+          if (!res.ok) continue;
+          const data = await res.json();
+          return { out: formatDoH(p.label, data) };
+        } catch {
+          clearTimeout(timer);
+        }
+      }
+      return {
+        err: "nslookup: public DNS-over-HTTPS (cloudflare-dns.com / dns.google) is blocked or timed out on your current network. Deploy /backend (uses real UDP DNS) or deploy/docker-compose.yml for unrestricted lookups.",
+      };
     }
     if (REMOTE_ONLY_CMDS.has(cmd)) {
       return {

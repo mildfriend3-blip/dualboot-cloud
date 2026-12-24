@@ -1,5 +1,6 @@
 "use strict";
 
+const dns = require("node:dns/promises");
 const express = require("express");
 const {
   SHARED_HOME,
@@ -139,6 +140,27 @@ function buildRoutes(db, { requireAuth, requireAdmin }) {
 
       res.json({ ok: true, deleted: targetPath });
     } catch (err) {
+      next(err);
+    }
+  });
+
+  // Real server-side UDP DNS lookup (works even when user ISP blocks DoH)
+  router.get("/tools/nslookup", async (req, res, next) => {
+    try {
+      const name = String(req.query?.name || "").trim();
+      const type = String(req.query?.type || "A").toUpperCase();
+      if (!name || name.length > 253 || !/^[a-zA-Z0-9.-]+$/.test(name)) {
+        throw badRequest("Invalid domain name.");
+      }
+      if (!["A", "AAAA", "MX", "TXT", "NS", "CNAME"].includes(type)) {
+        throw badRequest("Unsupported record type.");
+      }
+      const records = await dns.resolve(name, type);
+      res.json({ name, type, records });
+    } catch (err) {
+      if (err.code === "ENOTFOUND" || err.code === "ENODATA") {
+        return res.json({ name: String(req.query?.name || ""), type: String(req.query?.type || "A").toUpperCase(), records: [] });
+      }
       next(err);
     }
   });
