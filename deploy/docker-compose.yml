@@ -1,0 +1,40 @@
+# Self-hosted REAL Kali Linux + Parrot OS dual-boot container lab
+# Gives you real nslookup, gobuster, theHarvester, nmap, etc. sharing ONE persistent /home/labuser/shared volume.
+# Run on a Linux PC, WSL2, or authorized VPS:  docker compose up -d
+# Safety: Keep isolated for authorized testing only!
+
+services:
+  kali:
+    image: kalilinux/kali-rolling:latest
+    container_name: dualboot-kali
+    hostname: kali
+    command: >
+      bash -lc "apt-get update && apt-get install -y --no-install-recommends
+      dnsutils gobuster theharvester nmap curl iputils-ping ca-certificates &&
+      mkdir -p /home/labuser/shared/{Documents,Downloads,Notes,Projects,Tools,Wordlists} &&
+      sleep infinity"
+    volumes:
+      - dualboot_shared:/home/labuser/shared
+    working_dir: /home/labuser/shared
+    restart: unless-stopped
+    stdin_open: true
+    tty: true
+
+  parrot:
+    image: parrotsec/security:latest
+    container_name: dualboot-parrot
+    hostname: parrot
+    command: >
+      bash -lc "apt-get update && apt-get install -y --no-install-recommends
+      dnsutils gobuster theharvester nmap curl iputils-ping ca-certificates &&
+      mkdir -p /home/labuser/shared/{Documents,Downloads,Notes,Projects,Tools,Wordlists} &&
+      sleep infinity"
+    volumes:
+      - dualboot_shared:/home/labuser/shared
+    working_dir: /home/labuser/shared
+    restart: unless-stopped
+    stdin_open: true
+    tty: true
+
+volumes:
+  dualboot_shared:

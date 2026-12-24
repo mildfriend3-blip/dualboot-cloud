@@ -115,8 +115,8 @@
   };
 
   const REMOTE_ONLY_CMDS = new Set([
-    "nmap", "msfconsole", "sqlmap", "burpsuite", "zaproxy", "airmon-ng", "aircrack-ng",
-    "hydra", "hashcat", "john", "wireshark", "tcpdump", "gobuster", "ffuf", "wfuzz",
+    "gobuster", "theharvester", "nmap", "msfconsole", "sqlmap", "burpsuite", "zaproxy", "airmon-ng", "aircrack-ng",
+    "hydra", "hashcat", "john", "wireshark", "tcpdump", "ffuf", "wfuzz",
     "nikto", "anonsurf", "searchsploit", "nc", "netcat", "curl", "wget", "apt", "apt-get",
     "ping", "ssh", "scp", "python3", "python", "gcc", "git", "sudo", "docker", "amass",
     "subfinder", "whois", "maltego", "recon-ng", "responder", "impacket", "exiftool",
@@ -774,6 +774,7 @@
       return {
         out: [
           "Supported commands (Firebase Auth + Custom Backend ~/shared):",
+          "  nslookup <dom> [type]  REAL DNS lookup via DNS-over-HTTPS (A/AAAA/MX/TXT/NS/CNAME)",
           "  ls [-l] [dir]      cd [dir]         pwd              tree [dir]",
           "  cat <file>         echo <text>      mkdir [-p] <d>   touch <f>",
           "  cp <src> <dst>     mv <src> <dst>   rm [-r] <path>   find [dir] [pat]",
@@ -961,9 +962,42 @@
         return { err: `ws error: ${e.message}` };
       }
     }
+    if (cmd === "nslookup") {
+      const domain = (pos[0] || "").trim();
+      const qtype = (pos[1] || "A").toUpperCase();
+      if (!domain) return { err: "Usage: nslookup <domain> [A|AAAA|MX|TXT|NS|CNAME]" };
+      if (!/^[a-zA-Z0-9.-]+$/.test(domain)) return { err: `nslookup: invalid domain '${domain}'` };
+      try {
+        const res = await fetch(
+          `https://dns.google/resolve?name=${encodeURIComponent(domain)}&type=${encodeURIComponent(qtype)}`
+        );
+        if (!res.ok) return { err: `nslookup: DNS-over-HTTPS request failed (HTTP ${res.status})` };
+        const data = await res.json();
+        const typeNames = { 1: "A", 2: "NS", 5: "CNAME", 15: "MX", 16: "TXT", 28: "AAAA" };
+        const lines = [
+          "Server:\t\tdns.google (DNS-over-HTTPS)",
+          "Address:\thttps://dns.google/resolve",
+          "",
+        ];
+        if (data.Status === 3) {
+          lines.push(`** server can't find ${domain}: NXDOMAIN`);
+        } else if (!data.Answer || !data.Answer.length) {
+          lines.push(`*** No ${qtype} records found for ${domain}`);
+        } else {
+          lines.push("Non-authoritative answer:");
+          for (const ans of data.Answer) {
+            const t = typeNames[ans.type] || `TYPE${ans.type}`;
+            lines.push(`Name:\t${ans.name}\nType:\t${t}  TTL: ${ans.TTL}\nData:\t${ans.data}`);
+          }
+        }
+        return { out: lines.join("\n") };
+      } catch (e) {
+        return { err: `nslookup: network error (${e.message})` };
+      }
+    }
     if (REMOTE_ONLY_CMDS.has(cmd)) {
       return {
-        err: `'${cmd}' requires a real Linux kernel & network stack. Connect your custom /backend attached to a Proxmox/KVM server and run 'connect'.`,
+        err: `'${cmd}' is a Linux binary that needs a real Kali/Parrot OS container or VM (VirtualBox works because it runs on your own PC's CPU & network). GitHub Pages only hosts HTML/JS. Use deploy/docker-compose.yml in the repo on a Linux PC/VPS or connect a Proxmox/KVM server in Settings and run 'connect'.`,
       };
     }
     return { err: `bash: ${cmd}: command not found (type 'help')` };
