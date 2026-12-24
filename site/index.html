@@ -3,56 +3,32 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
-  <meta name="theme-color" content="#0a0e14" />
-  <title>DualBoot Cloud — Kali &amp; Parrot OS Browser Lab (Preview)</title>
-  <meta name="description" content="Interactive preview of a cloud dual-boot Kali Linux and Parrot OS platform designed for weak laptops and mobile browsers." />
-  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%230a0e14'/%3E%3Cpath d='M7 10l6 6-6 6' stroke='%2338bdf8' stroke-width='2.6' fill='none' stroke-linecap='round' stroke-linejoin='round'/%3E%3Cpath d='M16 22h9' stroke='%232dd4bf' stroke-width='2.6' stroke-linecap='round'/%3E%3C/svg%3E" />
+  <meta name="theme-color" content="#14171d" />
+  <title>DualBoot Cloud — Kali Linux &amp; Parrot OS</title>
+  <meta name="description" content="Authentic Kali Linux (XFCE) and Parrot OS (MATE) browser dual-boot workspace with real Supabase authentication and cloud-synced shared storage." />
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='4' fill='%231b1f26'/%3E%3Cpath d='M7 10l6 6-6 6' stroke='%23367bf0' stroke-width='2.4' fill='none' stroke-linecap='round' stroke-linejoin='round'/%3E%3Cpath d='M16 22h9' stroke='%2326a69a' stroke-width='2.4' stroke-linecap='round'/%3E%3C/svg%3E" />
   <link rel="stylesheet" href="styles.css" />
 </head>
 <body>
-  <div id="app" class="app-shell">
-    <!-- Persistent Top Header -->
-    <header class="topbar" id="topbar">
-      <div class="topbar-left">
-        <button class="brand" id="brandBtn" type="button" title="Go to Boot Menu">
-          <span class="brand-mark" aria-hidden="true">&gt;_</span>
-          <span class="brand-name">DualBoot<span class="brand-accent">Cloud</span></span>
-        </button>
-        <span class="pill pill-preview" title="Static frontend preview running on GitHub Pages">PREVIEW MODE</span>
+  <div id="root" class="root"></div>
+
+  <!-- Transient non-blocking system notification -->
+  <div id="notify" class="sys-notify" role="status" aria-live="polite" hidden></div>
+
+  <!-- Dialog Modal (Settings / Connection / Info) -->
+  <div id="dialogBackdrop" class="dialog-backdrop" hidden>
+    <div class="dialog" role="dialog" aria-modal="true" aria-labelledby="dialogTitle">
+      <div class="dialog-bar">
+        <span id="dialogTitle">System Settings</span>
+        <button id="dialogClose" class="win-ctl close" type="button" aria-label="Close">&times;</button>
       </div>
-      <div class="topbar-right" id="topbarActions"></div>
-    </header>
-
-    <!-- Main Dynamic View Container -->
-    <main id="mainView" class="main-view" aria-live="polite"></main>
-
-    <!-- Toast Notification -->
-    <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
-
-    <!-- Modal Container (Files / Backend Settings / Architecture / OS Switch) -->
-    <div id="modalBackdrop" class="modal-backdrop" hidden>
-      <div class="modal" role="dialog" aria-modal="true" aria-labelledby="modalTitle">
-        <div class="modal-header">
-          <h2 id="modalTitle">Modal</h2>
-          <button id="modalCloseBtn" class="btn btn-icon" type="button" aria-label="Close">&times;</button>
-        </div>
-        <div id="modalBody" class="modal-body"></div>
-      </div>
+      <div id="dialogBody" class="dialog-body"></div>
     </div>
+  </div>
 
-    <!-- True Dual-Boot Transition Overlay -->
-    <div id="bootOverlay" class="boot-overlay" hidden>
-      <div class="boot-log-card">
-        <div class="boot-log-head">
-          <span id="bootOverlayTitle">Switching Operating System...</span>
-          <span id="bootOverlayBadge" class="pill pill-kali">KVM</span>
-        </div>
-        <pre id="bootLogPre" class="boot-log-pre"></pre>
-        <div class="boot-progress-track">
-          <div id="bootProgressBar" class="boot-progress-bar"></div>
-        </div>
-      </div>
-    </div>
+  <!-- Authentic Kernel / Systemd Dual-Boot Sequence Overlay -->
+  <div id="bootScreen" class="boot-screen" hidden>
+    <pre id="bootLog" class="boot-log"></pre>
   </div>
 
   <script src="app.js"></script>

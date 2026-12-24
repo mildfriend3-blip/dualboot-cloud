@@ -1,54 +1,58 @@
 # DualBoot Cloud
 
-A multi-user cloud platform blueprint and **interactive browser preview** for running **Kali Linux** and **Parrot OS** with a **true dual-boot workflow** (stop one OS, detach shared persistent storage, attach and boot the other) from **weak laptops and mobile browsers**.
+Authentic **Kali Linux (XFCE 4.20 / Kali-Dark)** and **Parrot OS (MATE 1.26 / Parrot Security)** dual-boot browser workspace backed by **real Supabase Auth & PostgreSQL (with strict Row Level Security)**—designed for low-end laptops and mobile browsers.
 
-> **Important:** GitHub Pages hosts **static files only** (HTML, CSS, JS). The live site on `*.github.io` is an **interactive frontend preview** with a simulated shared filesystem across Kali & Parrot, true reboot-style OS switching simulation, mobile touch controls, tier switching, and an Admin console preview. Real Kali/Parrot VMs, authentication, KYC, billing, and WebSocket streaming require a separate **Linux KVM / Proxmox VE server** following the architecture in [`docs/`](docs/).
-
----
-
-## Live Preview Features (Static GitHub Pages)
-
-- **GRUB-Style Dual-Boot Menu:** Switch between **Kali Linux (Rolling)** and **Parrot OS (Security)** with keyboard arrows or touch cards.
-- **True Dual-Boot Persistence Simulation:** Create or edit files in `~/shared` inside Kali, click **Switch OS → Parrot OS** (runs the stop → unmount → detach → verify → attach → boot sequence), and see the exact same files inside Parrot.
-- **Mobile & Weak-Laptop Ready:** Pure HTML/CSS/JS (< 60 KB, zero heavy framework runtime), responsive down to 360px phones, plus a **Terminal Mode** with a touch keybar (`ESC`, `TAB`, `CTRL`, `ALT`, arrows, symbols) and a lightweight **Desktop Mode** preview.
-- **Role / Tier Explorer:** Try **Free Lab (VLAN 10)**, **Verified Paid (VLAN 20)**, and **Admin (Owner — access to both networks)** flows.
-- **Admin Console Preview:** Manage mock users, tiers, KYC approvals, global waitlist toggle, one-click network kill switch, force-stop controls, and audit log viewer.
-- **Backend Ready:** Includes a configurable **Backend API URL** drawer (`Settings`) and a documented REST + WebSocket contract in [`docs/api-contract.md`](docs/api-contract.md).
+> **Important Reality Check:** GitHub Pages serves **static files only**, and neither **Supabase**, **MongoDB Atlas**, nor **Auth0** can execute Linux kernel binaries, VirtualBox, or real network scans (`nmap`, `msfconsole`, `sqlmap`, `apt`, `airmon-ng`). To run real network scans and 100% live Kali/Parrot kernels, connect this frontend to a **real Linux KVM / Proxmox VE server** via `Settings → Live KVM / Proxmox WSS Terminal Gateway URL` using [`docs/proxmox-setup.md`](docs/proxmox-setup.md).
 
 ---
 
-## Project Structure
+## What Is Real Right Now
+
+- **Real Authentication (Zero Fake Login):** Live **Supabase Auth** (`Sign In`, `Create Account`, `Reset Password`, session refresh, sign-out) connected to project `bouylybhujtcbyspooqm`.
+- **Real Cloud Database (`supabase/migrations/`):**
+  - `public.profiles` — real roles (`user` | `admin`), tiers (`free` | `paid`), `kyc_status`, `network_killed`, `active_os`, `last_mode`.
+  - `public.shared_fs` — real per-user persistent `~/shared` filesystem synced across devices **and** across **Kali Linux ↔ Parrot OS** dual-boot switches.
+  - `public.vm_sessions` — real boot, switch, and power-off history.
+  - `public.app_settings` & `public.audit_logs` — real Admin waitlist toggle and audit trail.
+  - Strict **Row Level Security (RLS)** prevents normal users from escalating `role`, `tier`, `kyc_status`, or `network_killed`.
+- **Authentic Non-Neon OS Replicas:**
+  - **LightDM** dark slate login greeter
+  - Classic black-and-white **GNU GRUB 2.12** bootloader (`↑`/`↓` + `Enter`, or tap)
+  - **Kali Linux (XFCE 4.20 / Kali-Dark):** top panel, Kali Menu, workspaces, **QTerminal** (`┌──(labuser㉿kali)-[~/shared]`), **Thunar**, **Mousepad**, **Task Manager**
+  - **Parrot OS (MATE 1.26):** top + bottom panels, `Applications / Places / System`, **MATE Terminal** (`┌─[labuser@parrot]─[~/shared]`), **Caja**, **Pluma**, **System Monitor**
+  - **Mobile / Weak-PC Ready:** Fullscreen TTY mode, mobile touch keybar (`ESC`, `TAB`, `CTRL`, `ALT`, arrows, pipes, `PASTE`), auto-maximized windows on narrow screens.
+- **POSIX Shell Emulator:** Pipes (`|`), redirects (`>`/`>>`), `ls -l`, `cd`, `pwd`, `cat`, `echo`, `mkdir -p`, `touch`, `cp`, `mv`, `rm -r`, `grep -in`, `head`, `tail`, `wc`, `find`, `tree`, `nano`/`edit`, `neofetch`, `env`, `export`, `history`, `switch`, `reboot`, `poweroff`, and `connect` (for attaching a live KVM WebSocket shell).
+
+---
+
+## Promoting Your Own Account to Admin
+
+Sign up with your real email on the live site first, then run this once in the Supabase SQL Editor:
+
+```sql
+update public.profiles
+set role = 'admin', tier = 'paid', kyc_status = 'verified'
+where email = 'YOUR_REAL_EMAIL_HERE';
+```
+
+*(Optionally, you can also configure your **Auth0 Domain + SPA Client ID** or a **Live KVM / Proxmox WSS Gateway** inside `Settings`.)*
+
+---
+
+## Repository Layout
 
 ```text
 dualboot-cloud/
-├── .github/workflows/deploy-pages.yml   # Auto-deploys site/ to GitHub Pages
-├── site/                                # Zero-dependency static web app
+├── .github/workflows/deploy-pages.yml
+├── site/                                        # Zero-dependency frontend (GitHub Pages)
 │   ├── index.html
 │   ├── styles.css
 │   └── app.js
+├── supabase/migrations/
+│   └── 20261224000001_dualboot_cloud.sql        # Real tables, triggers & RLS policies
 └── docs/
-    ├── superpowers/specs/
-    │   └── 2026-12-24-dualboot-cloud-design.md   # Full approved architecture spec
-    ├── proxmox-setup.md                 # Hypervisor, ZFS thin clones, VLANs, firewalls
-    └── api-contract.md                  # Control Plane REST & WSS streaming contract
+    ├── proxmox-setup.md                         # KVM/Proxmox hypervisor + VLAN firewall setup
+    ├── api-contract.md                          # REST & WSS streaming gateway contract
+    └── superpowers/specs/
+        └── 2026-12-24-dualboot-cloud-design.md  # Full architecture spec
 ```
-
----
-
-## Local Preview
-
-Open `site/index.html` directly in any browser, or run a tiny local server:
-
-```bash
-cd site
-python -m http.server 8080
-# Visit http://localhost:8080
-```
-
----
-
-## Next Step: Connecting a Real KVM/Proxmox Backend
-
-1. Follow [`docs/proxmox-setup.md`](docs/proxmox-setup.md) on a KVM-capable Linux bare-metal server whose hosting provider explicitly approves authorized security testing (if enabling the Paid open-internet tier).
-2. Implement or deploy the control plane API & WSS streaming gateway matching [`docs/api-contract.md`](docs/api-contract.md).
-3. Open **Backend Settings** inside the web app and point it at your API URL.
