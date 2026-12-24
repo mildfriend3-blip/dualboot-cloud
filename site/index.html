@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
   <meta name="theme-color" content="#14171d" />
   <title>DualBoot Cloud — Kali Linux &amp; Parrot OS</title>
-  <meta name="description" content="Authentic Kali Linux (XFCE) and Parrot OS (MATE) browser dual-boot workspace with real Supabase authentication and cloud-synced shared storage." />
+  <meta name="description" content="Authentic Kali Linux (XFCE) and Parrot OS (MATE) browser dual-boot workspace with Firebase email verification and a custom hardened backend." />
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='4' fill='%231b1f26'/%3E%3Cpath d='M7 10l6 6-6 6' stroke='%23367bf0' stroke-width='2.4' fill='none' stroke-linecap='round' stroke-linejoin='round'/%3E%3Cpath d='M16 22h9' stroke='%2326a69a' stroke-width='2.4' stroke-linecap='round'/%3E%3C/svg%3E" />
   <link rel="stylesheet" href="styles.css" />
 </head>
@@ -15,7 +15,7 @@
   <!-- Transient non-blocking system notification -->
   <div id="notify" class="sys-notify" role="status" aria-live="polite" hidden></div>
 
-  <!-- Dialog Modal (Settings / Connection / Info) -->
+  <!-- Dialog Modal (Settings / Power) -->
   <div id="dialogBackdrop" class="dialog-backdrop" hidden>
     <div class="dialog" role="dialog" aria-modal="true" aria-labelledby="dialogTitle">
       <div class="dialog-bar">
@@ -31,6 +31,7 @@
     <pre id="bootLog" class="boot-log"></pre>
   </div>
 
+  <script src="firebase-config.js"></script>
   <script src="app.js"></script>
 </body>
 </html>
