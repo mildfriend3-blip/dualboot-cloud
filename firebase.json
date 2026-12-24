@@ -10,5 +10,13 @@
     "indexes": "firestore.indexes.json",
     "database": "(default)",
     "location": "asia-south1"
+  },
+  "hosting": {
+    "public": "site",
+    "ignore": [
+      "firebase.json",
+      "**/.*",
+      "**/node_modules/**"
+    ]
   }
 }
