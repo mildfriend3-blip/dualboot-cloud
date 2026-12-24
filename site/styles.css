@@ -208,6 +208,8 @@ a:hover { text-decoration: underline; }
   border: 1px solid var(--border);
   border-radius: var(--radius);
   padding: 20px;
+  min-width: 0;
+  max-width: 100%;
 }
 
 .hero-title {
@@ -590,7 +592,10 @@ a:hover { text-decoration: underline; }
 
 .table-scroll {
   width: 100%;
+  max-width: 100%;
+  min-width: 0;
   overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
   background: var(--bg-elev);
@@ -724,7 +729,7 @@ tr:last-child td { border-bottom: 0; }
 /* Toast */
 .toast {
   position: fixed;
-  bottom: 18px;
+  top: 62px;
   left: 50%;
   transform: translateX(-50%);
   z-index: 70;
@@ -738,6 +743,7 @@ tr:last-child td { border-bottom: 0; }
   box-shadow: 0 10px 28px rgba(0, 0, 0, 0.45);
   max-width: 92vw;
   text-align: center;
+  pointer-events: none;
 }
 .toast[hidden] { display: none; }
 

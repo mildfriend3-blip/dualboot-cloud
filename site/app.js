@@ -1185,7 +1185,7 @@
           </div>
         </div>
 
-        <div style="display:grid;gap:14px;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));">
+        <div style="display:grid;gap:14px;grid-template-columns:repeat(auto-fit,minmax(min(100%,300px),1fr));min-width:0;">
           <div class="panel">
             <h3 style="margin:0 0 10px;">Simulated Egress Flow Logs</h3>
             <div class="table-scroll">
