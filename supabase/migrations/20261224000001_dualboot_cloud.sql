@@ -176,3 +176,8 @@ create policy "audit_logs_admin_insert"
 
 create index if not exists idx_shared_fs_user_path on public.shared_fs (user_id, path);
 create index if not exists idx_vm_sessions_user_created on public.vm_sessions (user_id, created_at desc);
+
+-- Tighten function execution privileges
+revoke execute on function public.handle_new_user() from public, anon, authenticated;
+revoke execute on function public.is_admin() from public, anon;
+grant execute on function public.is_admin() to authenticated;
