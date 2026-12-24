@@ -348,6 +348,19 @@
     });
   }
 
+  async function fbApplyVerifyCode(rawInput) {
+    let code = String(rawInput || "").trim();
+    if (!code) throw new Error("Paste the verification link or oobCode from your email.");
+    const match = code.match(/[?&]oobCode=([^&\s]+)/);
+    if (match) code = decodeURIComponent(match[1]);
+    await fbCall("accounts:update", { oobCode: code });
+    return code;
+  }
+
+  async function fbConfirmPasswordReset(oobCode, newPassword) {
+    await fbCall("accounts:resetPassword", { oobCode, newPassword });
+  }
+
   async function fbSignUp(email, password) {
     const d = await fbCall("accounts:signUp", { email, password, returnSecureToken: true });
     saveSession({
@@ -1365,12 +1378,21 @@
             </div>
             <div class="greeter-body">
               <div class="msg-box warn">
-                Firebase sent a verification link to your inbox. You <strong>must</strong> click that link before accessing GRUB or the DualBoot Cloud backend.
+                Firebase sent a verification link to your inbox. You <strong>must</strong> verify before accessing GRUB or Firestore.
               </div>
               <div style="display:flex;flex-direction:column;gap:8px;">
                 <button id="checkVerifiedBtn" class="sys-btn sys-btn-primary" type="button">I've Verified — Continue</button>
                 <button id="resendVerifyBtn" class="sys-btn" type="button">Resend Verification Email</button>
-                <button id="verifySignOutBtn" class="sys-btn sys-btn-danger" type="button">Sign Out</button>
+              </div>
+              <div style="margin-top:14px;padding-top:12px;border-top:1px solid #2c323d;">
+                <div class="field" style="margin-bottom:8px;">
+                  <label for="oobLinkInput">Link shows "page mode is invalid"? Paste the email link here to verify instantly:</label>
+                  <input id="oobLinkInput" class="input" type="text" placeholder="https://...verifyEmail&oobCode=..." />
+                </div>
+                <button id="applyOobBtn" class="sys-btn sys-btn-parrot" type="button" style="width:100%;">Verify Using Email Link</button>
+              </div>
+              <div style="margin-top:10px;">
+                <button id="verifySignOutBtn" class="sys-btn sys-btn-danger" type="button" style="width:100%;">Sign Out</button>
               </div>
             </div>
           </div>
@@ -1396,6 +1418,25 @@
     document.getElementById("resendVerifyBtn").addEventListener("click", async () => {
       try { await fbSendVerificationEmail(); notify("Verification email resent."); }
       catch (e) { notify(e.message); }
+    });
+    document.getElementById("applyOobBtn").addEventListener("click", async () => {
+      const val = document.getElementById("oobLinkInput").value;
+      const btn = document.getElementById("applyOobBtn");
+      btn.disabled = true;
+      btn.textContent = "Verifying...";
+      try {
+        await fbApplyVerifyCode(val);
+        await fbLookupUser();
+        await fbRefreshIdToken();
+        await hydrateFromBackend();
+        notify("Email verified!");
+        screen = "grub";
+        render();
+      } catch (e) {
+        notify(e.message);
+        btn.disabled = false;
+        btn.textContent = "Verify Using Email Link";
+      }
     });
     document.getElementById("verifySignOutBtn").addEventListener("click", fbSignOut);
   }
@@ -1885,6 +1926,41 @@
   clockTimer = setInterval(() => { const el = document.getElementById("liveClock"); if (el) el.textContent = clockStr(); }, 15000);
 
   (async function init() {
+    // Handle direct Firebase email action links (?mode=verifyEmail&oobCode=...)
+    const params = new URLSearchParams(window.location.search);
+    const mode = params.get("mode");
+    const oobCode = params.get("oobCode");
+
+    if (mode === "verifyEmail" && oobCode && isFirebaseConfigured()) {
+      try {
+        await fbApplyVerifyCode(oobCode);
+        authMsg = { type: "ok", text: "Email verified successfully! You can now sign in (or continue below)." };
+        window.history.replaceState({}, document.title, window.location.pathname);
+        if (session?.idToken) {
+          await fbLookupUser();
+          await fbRefreshIdToken();
+          await hydrateFromBackend();
+          screen = "grub";
+          render();
+          return;
+        }
+      } catch (e) {
+        authMsg = { type: "err", text: `Verification link error: ${e.message}` };
+        window.history.replaceState({}, document.title, window.location.pathname);
+      }
+    } else if (mode === "resetPassword" && oobCode && isFirebaseConfigured()) {
+      const nextPass = prompt("Enter your new password (min 6 characters):");
+      if (nextPass && nextPass.length >= 6) {
+        try {
+          await fbConfirmPasswordReset(oobCode, nextPass);
+          authMsg = { type: "ok", text: "Password updated! Please sign in with your new password." };
+        } catch (e) {
+          authMsg = { type: "err", text: `Password reset failed: ${e.message}` };
+        }
+      }
+      window.history.replaceState({}, document.title, window.location.pathname);
+    }
+
     if (session?.idToken && isFirebaseConfigured()) {
       try {
         const u = await fbLookupUser();
